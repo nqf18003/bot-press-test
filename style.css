@@ -46,6 +46,18 @@ button:disabled { opacity: 0.4; cursor: default; }
 .opt { font-size: 16px; color: var(--muted); }
 .opt input { transform: scale(1.4); margin-right: 8px; }
 .warn { background: #4a1f1f; border-radius: 12px; padding: 12px 16px; }
+.meter { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0 6px; }
+.tone { padding: 6px 12px; border-radius: 8px; background: #2a313b; color: var(--muted); font-size: 16px; }
+.tone.on { background: var(--ok); color: #fff; }
+.tone.done { outline: 2px solid var(--ok); }
+.peak { font-size: 16px; color: var(--muted); }
+.count { margin: 6px 0; font-size: 18px; }
+.count b { font-size: 26px; }
+.note { font-size: 15px; color: var(--muted); }
+details summary { cursor: pointer; font-size: 16px; color: var(--muted); margin-top: 8px; }
+textarea { width: 100%; font: 15px/1.4 ui-monospace, Consolas, monospace; background: #111418; color: var(--text);
+  border: 1px solid #3c4450; border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+#chime.hit { outline: 3px solid var(--ok); }
 #log { margin: 0; padding-left: 1.4em; font-size: 16px; max-height: 40vh; overflow: auto; }
 #log li { margin: 2px 0; }
 #log .ng { color: var(--ng); }

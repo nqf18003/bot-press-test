@@ -1,8 +1,8 @@
 ﻿'use strict';
-// インターホン留守応答 段階 1：SwitchBot ボットを Web Bluetooth で押す試験。
+// インターホン留守応答 段階 1：SwitchBot ボットを Web Bluetooth で押す試験。段階 2：呼び出し音を聞く（chime.js）。
 // 仕様は 設計書.md 5.4。
 
-const APP_VER = '2026-12-14-3';
+const APP_VER = '2026-12-15-4';
 
 // SwitchBot ボット（WoHand）の BLE
 const SB_SERVICE = 'cba20d00-224d-11e6-9fb8-0002a5d5c51b';
@@ -174,26 +174,146 @@ function setup() {
       }
     });
 
-    pressBtn.addEventListener('click', async () => {
-      pressBtn.disabled = true;
-      setState(section, 'つないで押しています…');
-      const t0 = performance.now();
-      try {
-        const code = await bot.press();
-        const ms = Math.round(performance.now() - t0);
-        const ok = code === 1 || code === null;
-        setState(section, `${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
-        log(`${bot.label}「${bot.name}」を押した：${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
-      } catch (e) {
-        setState(section, `押せませんでした：${e.message}`, 'ng');
-        log(`${bot.label}「${bot.name}」を押せませんでした：${e.message}`, 'ng');
-      } finally {
-        pressBtn.disabled = false;
-      }
-    });
+    pressBtn.addEventListener('click', () => pressBot(section.dataset.bot));
   });
 
+  setupChime();
   log(`ページを開きました（版 ${APP_VER}）`);
+}
+
+// ボットを押して、結果を画面と記録に出す
+async function pressBot(key) {
+  const bot = bots[key];
+  const section = document.querySelector(`section.bot[data-bot="${key}"]`);
+  const pressBtn = section.querySelector('.press');
+  if (!bot.device) { log(`${bot.label} はまだ選んでいないので押せません`, 'ng'); return; }
+  pressBtn.disabled = true;
+  setState(section, 'つないで押しています…');
+  const t0 = performance.now();
+  try {
+    const code = await bot.press();
+    const ms = Math.round(performance.now() - t0);
+    const ok = code === 1 || code === null;
+    setState(section, `${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
+    log(`${bot.label}「${bot.name}」を押した：${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
+  } catch (e) {
+    setState(section, `押せませんでした：${e.message}`, 'ng');
+    log(`${bot.label}「${bot.name}」を押せませんでした：${e.message}`, 'ng');
+  } finally {
+    pressBtn.disabled = false;
+  }
+}
+
+// ---- 呼び出し音（段階 2） ----
+const CHIME_KEY = 'intercom.chime';
+
+function loadChimeCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CHIME_KEY));
+    if (c && Array.isArray(c.tones) && c.tones.length >= 2 && Array.isArray(c.gaps) && c.gaps.length === c.tones.length - 1) return c;
+  } catch (e) { /* 壊れていたら初めの値 */ }
+  return JSON.parse(JSON.stringify(CHIME_DEFAULT));
+}
+
+function setupChime() {
+  const $ = (id) => document.getElementById(id);
+  const sec = $('chime');
+  const startBtn = $('chStart'), stopBtn = $('chStop');
+  const tones = [...sec.querySelectorAll('.tone')];
+  let cfg = loadChimeCfg();
+  let listener = null;
+  let count = 0;
+  let wake = null;
+
+  const showCfg = () => { $('chCfg').value = JSON.stringify(cfg, null, 2); };
+  const showTones = () => tones.forEach((el, i) => {
+    el.hidden = i >= cfg.tones.length;
+    el.textContent = `${i + 1} 音目 ${Math.round(cfg.tones[i] || 0)} Hz`;
+  });
+  showCfg();
+  showTones();
+
+  const keepAwake = async () => {
+    try { if ('wakeLock' in navigator && listener) wake = await navigator.wakeLock.request('screen'); } catch (e) { /* できなくても続ける */ }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && listener) keepAwake();
+  });
+
+  const onHit = (quiet) => {
+    if (quiet) { log(`呼び出し音をまた聞き取りました（${CHIME_COOLDOWN_SEC} 秒以内なので反応しません）`); return; }
+    count += 1;
+    $('chCount').textContent = count;
+    log('呼び出し音を聞き取りました', 'ok');
+    sec.classList.add('hit');
+    setTimeout(() => sec.classList.remove('hit'), 3000);
+    if ($('chPress').checked) pressBot('answer');
+  };
+  const onFrame = ({ f, ratio, lit, step }) => {
+    tones.forEach((el, i) => {
+      el.classList.toggle('on', !!lit[i]);
+      el.classList.toggle('done', i < step);
+    });
+    $('chPeak').textContent = ratio > 5 ? `いちばん強い音：${f.toFixed(1)} Hz（とがり ${Math.round(ratio)}）` : 'いちばん強い音：―';
+  };
+
+  startBtn.addEventListener('click', async () => {
+    startBtn.disabled = true;
+    try {
+      listener = new ChimeListener(cfg, onHit, onFrame);
+      await listener.start();
+      const rate = listener.inRate === CH_RATE ? '' : `（マイク ${listener.inRate} Hz を 16000 Hz にそろえています）`;
+      setState(sec, '聞いています' + rate, 'ok');
+      log('呼び出し音を聞き始めました：' + cfg.tones.map((f) => `${f} Hz`).join(' → '));
+      stopBtn.disabled = false;
+      keepAwake();
+    } catch (e) {
+      listener = null;
+      startBtn.disabled = false;
+      setState(sec, `聞き始められませんでした：${e.message}`, 'ng');
+      log(`呼び出し音を聞き始められませんでした：${e.name} ${e.message}`, 'ng');
+    }
+  });
+
+  const stop = () => {
+    if (listener) listener.stop();
+    listener = null;
+    if (wake) { wake.release().catch(() => {}); wake = null; }
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    tones.forEach((el) => el.classList.remove('on', 'done'));
+    setState(sec, '止まっています');
+  };
+  stopBtn.addEventListener('click', () => { stop(); log('呼び出し音を聞くのを止めました'); });
+
+  $('chTest').addEventListener('click', () => {
+    playTestChime(cfg);
+    log('試しの音を鳴らしました（チャイムに似せた音）');
+  });
+
+  $('chSave').addEventListener('click', () => {
+    try {
+      const c = JSON.parse($('chCfg').value);
+      if (!Array.isArray(c.tones) || c.tones.length < 2 || !Array.isArray(c.gaps) || c.gaps.length !== c.tones.length - 1) {
+        throw new Error('tones は 2 つ以上、gaps は tones より 1 つ少なくしてください');
+      }
+      cfg = c;
+      localStorage.setItem(CHIME_KEY, JSON.stringify(cfg));
+      showTones();
+      if (listener) stop();
+      log('呼び出し音の設定を保存しました。「聞き始める」で聞き直してください');
+    } catch (e) {
+      log(`設定を保存できませんでした：${e.message}`, 'ng');
+    }
+  });
+  $('chReset').addEventListener('click', () => {
+    cfg = JSON.parse(JSON.stringify(CHIME_DEFAULT));
+    localStorage.removeItem(CHIME_KEY);
+    showCfg();
+    showTones();
+    if (listener) stop();
+    log('呼び出し音の設定を初めの値に戻しました');
+  });
 }
 
 setup();
