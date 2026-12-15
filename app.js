@@ -1,8 +1,8 @@
 ﻿'use strict';
-// インターホン留守応答 段階 1：SwitchBot ボットを Web Bluetooth で押す試験。段階 2：呼び出し音を聞く（chime.js）。
+// インターホン留守応答 段階 1：SwitchBot ボットを Web Bluetooth で押す試験。段階 2：呼び出し音を聞く（chime.js）。段階 3：応答して声を出す。
 // 仕様は 設計書.md 5.4。
 
-const APP_VER = '2026-12-15-4';
+const APP_VER = '2026-12-15-5';
 
 // SwitchBot ボット（WoHand）の BLE
 const SB_SERVICE = 'cba20d00-224d-11e6-9fb8-0002a5d5c51b';
@@ -178,15 +178,16 @@ function setup() {
   });
 
   setupChime();
+  setupAnswer();
   log(`ページを開きました（版 ${APP_VER}）`);
 }
 
-// ボットを押して、結果を画面と記録に出す
+// ボットを押して、結果を画面と記録に出す。押せたら true
 async function pressBot(key) {
   const bot = bots[key];
   const section = document.querySelector(`section.bot[data-bot="${key}"]`);
   const pressBtn = section.querySelector('.press');
-  if (!bot.device) { log(`${bot.label} はまだ選んでいないので押せません`, 'ng'); return; }
+  if (!bot.device) { log(`${bot.label} はまだ選んでいないので押せません`, 'ng'); return false; }
   pressBtn.disabled = true;
   setState(section, 'つないで押しています…');
   const t0 = performance.now();
@@ -196,12 +197,127 @@ async function pressBot(key) {
     const ok = code === 1 || code === null;
     setState(section, `${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
     log(`${bot.label}「${bot.name}」を押した：${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
+    return ok;
   } catch (e) {
     setState(section, `押せませんでした：${e.message}`, 'ng');
     log(`${bot.label}「${bot.name}」を押せませんでした：${e.message}`, 'ng');
+    return false;
   } finally {
     pressBtn.disabled = false;
   }
+}
+
+// ---- 応答（段階 3） ----
+// 呼び出し音を聞き取ったら、ボット①〔応答〕を押し、少し待って声を出す。
+// 文言はこの端末の設定（localStorage）に置く。ここにあるのは最初に入れる見本（設計書 8 章）。
+const ANSWER_KEY = 'intercom.answer';
+const ANSWER_DEFAULT = {
+  who: 'どちら様ですか',   // 応答したら最初に言うこと（見本）
+  delay_sec: 1,            // 〔応答〕を押してから声を出すまで
+  rate: 0.9,               // 話す速さ（1 がふつう）
+  pitch: 1.0,              // 声の高さ
+  volume: 1.0,             // 声の大きさ（0〜1。タブレットの音量も上げておく）
+  hangup_sec: 0,           // 言い終えてから〔応答〕をもう一度押して切るまでの秒。0 なら押さない（親機の時間切れを待つ）
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function loadAnswerCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(ANSWER_KEY));
+    if (c && typeof c.who === 'string') return Object.assign({}, ANSWER_DEFAULT, c);
+  } catch (e) { /* 壊れていたら見本 */ }
+  return Object.assign({}, ANSWER_DEFAULT);
+}
+
+let answerCfg = loadAnswerCfg();
+let answering = false;   // 応答の途中（その間の呼び出し音は無視する）
+
+function jaVoice() {
+  const vs = speechSynthesis.getVoices().filter((v) => /^ja/i.test(v.lang));
+  return vs.find((v) => /google/i.test(v.name)) || vs.find((v) => v.localService) || vs[0] || null;
+}
+if ('speechSynthesis' in window) speechSynthesis.getVoices();  // 声の一覧を読み込ませておく
+
+// 声を出す。言い終えたら（または 20 秒たったら）終わる
+function speak(text) {
+  return new Promise((resolve) => {
+    if (!('speechSynthesis' in window)) { log('この端末は読み上げが使えません', 'ng'); resolve(false); return; }
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ja-JP';
+    const v = jaVoice();
+    if (v) u.voice = v;
+    u.rate = Number(answerCfg.rate) || 1;
+    u.pitch = Number(answerCfg.pitch) || 1;
+    u.volume = Math.min(1, Math.max(0, Number(answerCfg.volume ?? 1)));
+    let done = false;
+    const end = (ok) => { if (!done) { done = true; resolve(ok); } };
+    u.onend = () => end(true);
+    u.onerror = (e) => { log(`声を出せませんでした：${e.error}`, 'ng'); end(false); };
+    setTimeout(() => end(true), 20000);
+    speechSynthesis.speak(u);
+  });
+}
+
+// 応答の流れ。press=false なら声だけ
+async function runAnswer(reason, press = true) {
+  if (answering) { log(`${reason}：応答の途中なので無視しました`); return; }
+  answering = true;
+  const st = document.getElementById('anState');
+  const t0 = performance.now();
+  const sec = () => ((performance.now() - t0) / 1000).toFixed(1);
+  try {
+    log(`応答を始めます（${reason}）`, 'ok');
+    if (press) {
+      setState(st.parentElement, '〔応答〕を押しています…');
+      if (!(await pressBot('answer'))) {
+        setState(st.parentElement, '〔応答〕を押せなかったので、やめました', 'ng');
+        log('〔応答〕を押せなかったので、応答をやめました', 'ng');
+        return;
+      }
+    }
+    await sleep((Number(answerCfg.delay_sec) || 0) * 1000);
+    setState(st.parentElement, `「${answerCfg.who}」と言っています…`);
+    log(`「${answerCfg.who}」と言います（${sec()} 秒）`);
+    await speak(answerCfg.who);
+    log(`言い終えました（${sec()} 秒）`);
+    const h = Number(answerCfg.hangup_sec) || 0;
+    if (press && h > 0) {
+      setState(st.parentElement, `${h} 秒後に〔応答〕を押して切ります…`);
+      await sleep(h * 1000);
+      await pressBot('answer');
+      log(`〔応答〕をもう一度押して切りました（${sec()} 秒）`);
+    }
+    setState(st.parentElement, `応答しました（${sec()} 秒）`, 'ok');
+  } finally {
+    answering = false;
+  }
+}
+
+function setupAnswer() {
+  const $ = (id) => document.getElementById(id);
+  const showCfg = () => { $('anCfg').value = JSON.stringify(answerCfg, null, 2); };
+  showCfg();
+  $('anSpeak').addEventListener('click', () => { if (!answering) speak(answerCfg.who); });
+  $('anRun').addEventListener('click', () => runAnswer('「応答を試す」ボタン'));
+  $('anSave').addEventListener('click', () => {
+    try {
+      const c = JSON.parse($('anCfg').value);
+      if (typeof c.who !== 'string' || !c.who.trim()) throw new Error('who（最初に言うこと）を入れてください');
+      answerCfg = Object.assign({}, ANSWER_DEFAULT, c);
+      localStorage.setItem(ANSWER_KEY, JSON.stringify(answerCfg));
+      showCfg();
+      log('応答の設定を保存しました');
+    } catch (e) {
+      log(`応答の設定を保存できませんでした：${e.message}`, 'ng');
+    }
+  });
+  $('anReset').addEventListener('click', () => {
+    answerCfg = Object.assign({}, ANSWER_DEFAULT);
+    localStorage.removeItem(ANSWER_KEY);
+    showCfg();
+    log('応答の設定を見本に戻しました');
+  });
 }
 
 // ---- 呼び出し音（段階 2） ----
@@ -247,7 +363,7 @@ function setupChime() {
     log('呼び出し音を聞き取りました', 'ok');
     sec.classList.add('hit');
     setTimeout(() => sec.classList.remove('hit'), 3000);
-    if ($('chPress').checked) pressBot('answer');
+    if ($('chPress').checked) runAnswer('呼び出し音');
   };
   const onFrame = ({ f, ratio, lit, step }) => {
     tones.forEach((el, i) => {
@@ -259,6 +375,8 @@ function setupChime() {
 
   startBtn.addEventListener('click', async () => {
     startBtn.disabled = true;
+    // Chrome は、一度ボタンを押したときに声を出しておかないと、あとで自動では声を出せないことがある
+    if ('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));
     try {
       listener = new ChimeListener(cfg, onHit, onFrame);
       await listener.start();

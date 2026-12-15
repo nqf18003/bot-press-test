@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>インターホン留守応答（試験）</title>
-<link rel="stylesheet" href="style.css?v=2026-12-15-4">
+<link rel="stylesheet" href="style.css?v=2026-12-15-5">
 </head>
 <body>
 <header>
   <h1>インターホン留守応答</h1>
-  <p class="sub">段階 2：呼び出し音を聞く試験（段階 1：ボットを押す） <span id="ver"></span></p>
+  <p class="sub">段階 3：応答して声を出す試験（段階 1 ボットを押す・段階 2 呼び出し音を聞く） <span id="ver"></span></p>
 </header>
 
 <p id="noBt" class="warn" hidden>
@@ -32,7 +32,7 @@
       <span id="chPeak" class="peak">いちばん強い音：―</span>
     </div>
     <p class="count">聞き取った回数：<b id="chCount">0</b></p>
-    <label class="opt"><input type="checkbox" id="chPress"> 聞き取ったら、ボット①〔応答〕を押す（試し。初めはオフ）</label>
+    <label class="opt"><input type="checkbox" id="chPress"> 聞き取ったら応答する（ボット①〔応答〕を押して、声を出す。初めはオフ）</label>
     <details>
       <summary>呼び出し音の設定</summary>
       <p class="note">switchbot-voice で測った玄関チャイムの値です（高さ Hz・許すずれ・1 音の長さ・音の間・基準）。変えたら「保存」を押して、聞き直してください。</p>
@@ -40,6 +40,24 @@
       <div class="btns">
         <button id="chSave">保存</button>
         <button id="chReset">初めの値に戻す</button>
+      </div>
+    </details>
+  </section>
+
+  <section id="answer">
+    <h2>応答する</h2>
+    <p class="state" id="anState">呼び出し音を聞き取ったら、ボット①〔応答〕を押して、少し待ってから声を出します（上のチェックを入れたとき）。</p>
+    <div class="btns">
+      <button id="anSpeak">声だけ試す</button>
+      <button class="big" id="anRun">応答を試す</button>
+    </div>
+    <details>
+      <summary>応答の設定</summary>
+      <p class="note">who＝最初に言うこと、delay_sec＝〔応答〕を押してから声を出すまでの秒、rate・pitch・volume＝声の速さ・高さ・大きさ、hangup_sec＝言い終えてから〔応答〕をもう一度押して切るまでの秒（0 なら押さない）。この端末にだけ保存します。</p>
+      <textarea id="anCfg" rows="9" spellcheck="false"></textarea>
+      <div class="btns">
+        <button id="anSave">保存</button>
+        <button id="anReset">見本に戻す</button>
       </div>
     </details>
   </section>
@@ -72,7 +90,7 @@
   </section>
 </main>
 
-<script src="chime.js?v=2026-12-15-4"></script>
-<script src="app.js?v=2026-12-15-4"></script>
+<script src="chime.js?v=2026-12-15-5"></script>
+<script src="app.js?v=2026-12-15-5"></script>
 </body>
 </html>
