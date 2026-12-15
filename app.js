@@ -1,0 +1,199 @@
+﻿'use strict';
+// インターホン留守応答 段階 1：SwitchBot ボットを Web Bluetooth で押す試験。
+// 仕様は 設計書.md 5.4。
+
+const APP_VER = '2026-12-14-3';
+
+// SwitchBot ボット（WoHand）の BLE
+const SB_SERVICE = 'cba20d00-224d-11e6-9fb8-0002a5d5c51b';
+const SB_TX = 'cba20002-224d-11e6-9fb8-0002a5d5c51b'; // 書き込み
+const SB_RX = 'cba20003-224d-11e6-9fb8-0002a5d5c51b'; // 返事（通知）
+const CMD_PRESS = new Uint8Array([0x57, 0x01, 0x00]);  // 押す
+
+const REPLY_WAIT_MS = 3000;   // 返事を待つ時間
+const CONNECT_TRIES = 3;      // つなぐのを試す回数
+const IDLE_CLOSE_MS = 5000;   // 押したあと、つないだままにする時間（ハブも使えるように切る）
+
+// ---- 記録 ----
+const logEl = document.getElementById('log');
+function log(msg, cls) {
+  const li = document.createElement('li');
+  const t = new Date().toLocaleTimeString('ja-JP');
+  li.textContent = `${t}　${msg}`;
+  if (cls) li.className = cls;
+  logEl.prepend(li);
+  while (logEl.children.length > 200) logEl.lastChild.remove();
+}
+
+// ---- ボット 1 台分 ----
+class Bot {
+  constructor(key, label) {
+    this.key = key;
+    this.label = label;
+    this.device = null;
+    this.tx = null;
+    this.rx = null;
+    this.waiter = null;
+    this.idleTimer = null;
+    this.busy = false;
+  }
+
+  get name() {
+    return this.device ? (this.device.name || '名前なし') : '';
+  }
+
+  async pick(showAll) {
+    // ボットは広告に名前を載せないことが多いので、SwitchBot の会社番号（0x0969）と
+    // サービスデータ（新しい 0xfd3d・古い 0x0d00）でも絞り込む。
+    const base = [{ services: [SB_SERVICE] }, { namePrefix: 'WoHand' },
+                  { manufacturerData: [{ companyIdentifier: 0x0969 }] }];
+    const withSvcData = base.concat([{ serviceData: [{ service: 0xfd3d }] },
+                                     { serviceData: [{ service: 0x0d00 }] }]);
+    let dev;
+    if (showAll) {
+      dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SB_SERVICE] });
+    } else {
+      try {
+        dev = await navigator.bluetooth.requestDevice({ filters: withSvcData, optionalServices: [SB_SERVICE] });
+      } catch (e) {
+        // serviceData の絞り込みが使えない古い Chrome では外して選び直す
+        if (e.name !== 'TypeError') throw e;
+        dev = await navigator.bluetooth.requestDevice({ filters: base, optionalServices: [SB_SERVICE] });
+      }
+    }
+    if (this.device && this.device !== dev) this.close();
+    this.device = dev;
+    this.tx = this.rx = null;
+    dev.addEventListener('gattserverdisconnected', () => {
+      this.tx = this.rx = null;
+    });
+    localStorage.setItem('bot-name-' + this.key, this.name);
+  }
+
+  async connect() {
+    if (this.device.gatt.connected && this.tx) return;
+    // Windows などでは 1 回目の接続がよく失敗するので、少し待って 3 回までやり直す
+    let server;
+    for (let i = 1; ; i++) {
+      try {
+        server = await this.device.gatt.connect();
+        if (i > 1) log(`${this.label}：${i} 回目でつながりました`);
+        break;
+      } catch (e) {
+        if (i >= CONNECT_TRIES) throw e;
+        log(`${this.label}：つなげませんでした（${i} 回目）。やり直します`);
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+    const svc = await server.getPrimaryService(SB_SERVICE);
+    this.tx = await svc.getCharacteristic(SB_TX);
+    try {
+      this.rx = await svc.getCharacteristic(SB_RX);
+      this.rx.addEventListener('characteristicvaluechanged', (e) => {
+        const v = new Uint8Array(e.target.value.buffer);
+        if (this.waiter) { this.waiter(v); this.waiter = null; }
+      });
+      await this.rx.startNotifications();
+    } catch (e) {
+      this.rx = null; // 返事が読めなくても押すことはできる
+    }
+  }
+
+  close() {
+    clearTimeout(this.idleTimer);
+    if (this.device && this.device.gatt.connected) this.device.gatt.disconnect();
+    this.tx = this.rx = null;
+  }
+
+  // 押す。返事のコード（1 = 成功）か null（返事なし）を返す
+  async press() {
+    if (this.busy) throw new Error('前の操作が終わっていません');
+    this.busy = true;
+    clearTimeout(this.idleTimer);
+    try {
+      await this.connect();
+      const reply = new Promise((resolve) => {
+        this.waiter = resolve;
+        setTimeout(() => { if (this.waiter === resolve) { this.waiter = null; resolve(null); } }, REPLY_WAIT_MS);
+      });
+      if (this.tx.properties.write) await this.tx.writeValueWithResponse(CMD_PRESS);
+      else await this.tx.writeValueWithoutResponse(CMD_PRESS);
+      const v = this.rx ? await reply : null;
+      return v ? v[0] : null;
+    } finally {
+      this.busy = false;
+      this.idleTimer = setTimeout(() => this.close(), IDLE_CLOSE_MS);
+    }
+  }
+}
+
+const bots = {
+  answer: new Bot('answer', 'ボット①〔応答〕'),
+  unlock: new Bot('unlock', 'ボット②〔解錠〕'),
+};
+
+// ---- 画面 ----
+function setState(section, text, cls) {
+  const el = section.querySelector('.state');
+  el.textContent = text;
+  el.className = 'state' + (cls ? ' ' + cls : '');
+}
+
+function replyText(code) {
+  if (code === null) return '返事なし（押せたかはボットで確かめてください）';
+  if (code === 1) return '成功';
+  return `失敗（返事のコード ${code}。ボットのパスワードや電池を確かめてください）`;
+}
+
+function setup() {
+  document.getElementById('ver').textContent = `（版 ${APP_VER}）`;
+
+  if (!('bluetooth' in navigator)) {
+    document.getElementById('noBt').hidden = false;
+  }
+
+  document.querySelectorAll('section.bot').forEach((section) => {
+    const bot = bots[section.dataset.bot];
+    const pickBtn = section.querySelector('.pick');
+    const pressBtn = section.querySelector('.press');
+
+    const last = localStorage.getItem('bot-name-' + bot.key);
+    if (last) setState(section, `前回は「${last}」を選びました。開くたびに選び直してください。`);
+
+    pickBtn.addEventListener('click', async () => {
+      if (!('bluetooth' in navigator)) return;
+      try {
+        await bot.pick(document.getElementById('showAll').checked);
+        setState(section, `選びました：${bot.name}`, 'ok');
+        pressBtn.disabled = false;
+        log(`${bot.label} に「${bot.name}」を選びました`);
+      } catch (e) {
+        if (e.name === 'NotFoundError') return; // 選ぶ画面を閉じただけ
+        setState(section, '選べませんでした', 'ng');
+        log(`${bot.label} を選べませんでした：${e.message}`, 'ng');
+      }
+    });
+
+    pressBtn.addEventListener('click', async () => {
+      pressBtn.disabled = true;
+      setState(section, 'つないで押しています…');
+      const t0 = performance.now();
+      try {
+        const code = await bot.press();
+        const ms = Math.round(performance.now() - t0);
+        const ok = code === 1 || code === null;
+        setState(section, `${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
+        log(`${bot.label}「${bot.name}」を押した：${replyText(code)}（${ms} ミリ秒）`, ok ? 'ok' : 'ng');
+      } catch (e) {
+        setState(section, `押せませんでした：${e.message}`, 'ng');
+        log(`${bot.label}「${bot.name}」を押せませんでした：${e.message}`, 'ng');
+      } finally {
+        pressBtn.disabled = false;
+      }
+    });
+  });
+
+  log(`ページを開きました（版 ${APP_VER}）`);
+}
+
+setup();

@@ -1,0 +1,50 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>インターホン留守応答（ボット試験）</title>
+<link rel="stylesheet" href="style.css?v=2026-12-14-3">
+</head>
+<body>
+<header>
+  <h1>インターホン留守応答</h1>
+  <p class="sub">段階 1：SwitchBot ボットを押す試験 <span id="ver"></span></p>
+</header>
+
+<p id="noBt" class="warn" hidden>
+  この画面では Bluetooth が使えません。Android の Chrome で、https か localhost のページとして開いてください。
+</p>
+
+<main>
+  <section class="bot" data-bot="answer">
+    <h2>ボット① 〔応答〕用</h2>
+    <p class="state">まだ選んでいません</p>
+    <div class="btns">
+      <button class="pick">ボットを選ぶ</button>
+      <button class="press big" disabled>押す</button>
+    </div>
+  </section>
+
+  <section class="bot" data-bot="unlock">
+    <h2>ボット② 〔解錠〕用</h2>
+    <p class="state">まだ選んでいません</p>
+    <div class="btns">
+      <button class="pick">ボットを選ぶ</button>
+      <button class="press big" disabled>押す</button>
+    </div>
+  </section>
+
+  <section>
+    <label class="opt"><input type="checkbox" id="showAll"> 一覧にボットが出ないときは、近くの機器を全部出す</label>
+  </section>
+
+  <section>
+    <h2>記録</h2>
+    <ol id="log"></ol>
+  </section>
+</main>
+
+<script src="app.js?v=2026-12-14-3"></script>
+</body>
+</html>
